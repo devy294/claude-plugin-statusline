@@ -6,6 +6,8 @@ from pathlib import Path
 
 from pricing import cost_for_usage
 
+WINDOW_DAYS = 30
+
 
 def parse_timestamp(raw):
     """Parse a transcript ISO-8601 timestamp to a POSIX float, or None."""
@@ -68,3 +70,54 @@ def cost_for_file(path, window_start):
                 unknown.add(model)
 
     return total, unknown
+
+
+def scan(projects_dir, previous, now):
+    """Walk transcript files and return a fresh cache dict.
+
+    Files whose (mtime, size) match the previous cache are not re-parsed;
+    their recorded cost is reused. Files last modified before the window are
+    skipped entirely — all their entries are necessarily too old.
+    """
+    window_start = now - WINDOW_DAYS * 86400
+    previous_files = (previous or {}).get("files", {})
+
+    files = {}
+    total = 0.0
+    unknown = set()
+
+    for path in sorted(Path(projects_dir).glob("**/*.jsonl")):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        if stat.st_mtime < window_start:
+            continue
+
+        key = str(path)
+        cached = previous_files.get(key)
+        if (
+            cached
+            and cached.get("mtime") == stat.st_mtime
+            and cached.get("size") == stat.st_size
+        ):
+            cost = cached.get("cost", 0.0)
+            file_unknown = set(cached.get("unknown", []))
+        else:
+            cost, file_unknown = cost_for_file(path, window_start)
+
+        files[key] = {
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+            "cost": cost,
+            "unknown": sorted(file_unknown),
+        }
+        total += cost
+        unknown |= file_unknown
+
+    return {
+        "generated_at": now,
+        "total_30d": total,
+        "unknown_models": sorted(unknown),
+        "files": files,
+    }

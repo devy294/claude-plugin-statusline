@@ -1,10 +1,11 @@
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from rollup import cost_for_file, parse_timestamp
+from rollup import WINDOW_DAYS, cost_for_file, parse_timestamp, scan
 
 NOW = datetime(2026, 7, 25, 12, 0, 0, tzinfo=timezone.utc)
 WINDOW_START = (NOW - timedelta(days=30)).timestamp()
@@ -118,3 +119,68 @@ class TestCostForFile(unittest.TestCase):
             )
         cost, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
+
+
+class TestScan(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._dir.name)
+        self.addCleanup(self._dir.cleanup)
+        self.now = NOW.timestamp()
+
+    def _project_file(self, name, rows, mtime=None):
+        project = self.root / "project-a"
+        project.mkdir(exist_ok=True)
+        path = project / name
+        with path.open("w", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row) + "\n")
+        stamp = self.now if mtime is None else mtime
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def test_totals_across_files(self):
+        self._project_file("a.jsonl", [entry("req-1", NOW)])
+        self._project_file("b.jsonl", [entry("req-2", NOW)])
+        cache = scan(self.root, {}, self.now)
+        self.assertAlmostEqual(cache["total_30d"], 50.0)
+        self.assertEqual(len(cache["files"]), 2)
+        self.assertEqual(cache["generated_at"], self.now)
+
+    def test_skips_files_older_than_window(self):
+        stale = self.now - (WINDOW_DAYS + 5) * 86400
+        self._project_file("old.jsonl", [entry("req-1", NOW)], mtime=stale)
+        cache = scan(self.root, {}, self.now)
+        self.assertAlmostEqual(cache["total_30d"], 0.0)
+        self.assertEqual(cache["files"], {})
+
+    def test_reuses_cached_cost_when_file_unchanged(self):
+        path = self._project_file("a.jsonl", [entry("req-1", NOW)])
+        first = scan(self.root, {}, self.now)
+
+        # Poison the cached cost. An unchanged file must be reused verbatim,
+        # proving the file was not re-parsed.
+        first["files"][str(path)]["cost"] = 999.0
+        second = scan(self.root, first, self.now)
+        self.assertAlmostEqual(second["total_30d"], 999.0)
+
+    def test_reparses_when_file_changes(self):
+        path = self._project_file("a.jsonl", [entry("req-1", NOW)])
+        first = scan(self.root, {}, self.now)
+        first["files"][str(path)]["cost"] = 999.0
+
+        self._project_file("a.jsonl", [entry("req-1", NOW), entry("req-2", NOW)])
+        second = scan(self.root, first, self.now)
+        self.assertAlmostEqual(second["total_30d"], 50.0)
+
+    def test_collects_unknown_models(self):
+        self._project_file(
+            "a.jsonl", [entry("req-1", NOW, model="claude-nonexistent-9")]
+        )
+        cache = scan(self.root, {}, self.now)
+        self.assertEqual(cache["unknown_models"], ["claude-nonexistent-9"])
+
+    def test_missing_projects_dir_is_empty_cache(self):
+        cache = scan(self.root / "nope", {}, self.now)
+        self.assertAlmostEqual(cache["total_30d"], 0.0)
+        self.assertEqual(cache["files"], {})
