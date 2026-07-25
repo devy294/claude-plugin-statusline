@@ -92,3 +92,29 @@ class TestCostForFile(unittest.TestCase):
         cost, unknown = cost_for_file(Path("/nonexistent/x.jsonl"), WINDOW_START)
         self.assertAlmostEqual(cost, 0.0)
         self.assertEqual(unknown, set())
+
+    def test_tolerates_non_dict_json_values(self):
+        """Handles structurally-valid JSON that isn't a dict (null, numbers, strings)."""
+        path = write_jsonl([entry("req-1", NOW)])
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("null\n")
+            handle.write("123\n")
+            handle.write('"string"\n')
+        cost, _ = cost_for_file(path, WINDOW_START)
+        self.assertAlmostEqual(cost, 25.0)
+
+    def test_tolerates_non_dict_message_field(self):
+        """Handles entries where message field is not a dict."""
+        path = write_jsonl([entry("req-1", NOW)])
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps({
+                    "type": "assistant",
+                    "requestId": "req-bad",
+                    "timestamp": NOW.isoformat().replace("+00:00", "Z"),
+                    "message": "this is a string, not a dict",
+                })
+                + "\n"
+            )
+        cost, _ = cost_for_file(path, WINDOW_START)
+        self.assertAlmostEqual(cost, 25.0)

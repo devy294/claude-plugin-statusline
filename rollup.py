@@ -39,10 +39,14 @@ def cost_for_file(path, window_start):
                 row = json.loads(line)
             except (json.JSONDecodeError, ValueError):
                 continue
+            if not isinstance(row, dict):
+                continue
             if row.get("type") != "assistant":
                 continue
 
-            message = row.get("message") or {}
+            message = row.get("message")
+            if not isinstance(message, dict):
+                continue
             usage = message.get("usage")
             if not usage:
                 continue
