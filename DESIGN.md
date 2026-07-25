@@ -103,21 +103,33 @@ rollups when several Claude Code sessions are open at once.
 window_start = now - 30 days
 for each *.jsonl under ~/.claude/projects/:
     if file mtime < window_start:  skip entirely
-    if (path, mtime, size) matches a cache entry:  reuse its cost, skip parse
-    else: parse line by line
+    if (path, mtime, size) matches a cache entry and oldest >= window_start:
+        reuse its cost, skip parse
+    else: parse line by line, tracking the oldest entry timestamp
         for entries where type == "assistant" and message.usage exists:
             if entry timestamp < window_start:  skip   # old entries in a fresh file
             if requestId already seen:          skip   # dedupe retries/replays
             cost += price(message.model, message.usage)
-    store {mtime, size, cost, unknown} under path
+            oldest = min(oldest, entry timestamp)
+    store {mtime, size, cost, unknown, oldest} under path
 total_30d = sum of per-file costs
 ```
 
-Two filters matter and are easy to conflate:
+Three staleness checks work together and none can be removed:
 
-- **File mtime** prunes whole files cheaply.
-- **Entry timestamp** is still required — a file touched today can contain entries
-  from 45 days ago. Filtering only on mtime would over-count.
+- **File mtime** prunes whole files cheaply — a file untouched before the window
+  is definitely stale.
+- **Entry timestamp** filters old entries within recent files — a file touched
+  today can still contain 45-day-old entries.
+- **Cache oldest** validates that a cached cost remains truthful — entries don't
+  age out of a file, but they age out of the window. When `oldest` reaches or
+  crosses `window_start`, even an unchanged file's cost is no longer trustworthy
+  and must be recomputed.
+
+`oldest` is `None` if no counted entry had a parseable timestamp (these entries
+never expire, so `oldest = None` means the cache cost is forever valid). Otherwise
+it is the minimum timestamp among all counted entries; the cache is reused only
+if `oldest >= window_start`.
 
 `requestId` dedupe is **within-file**. A `requestId` belongs to a single session and
 a session maps to one transcript file, so the same request never appears in two

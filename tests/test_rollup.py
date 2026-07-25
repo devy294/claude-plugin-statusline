@@ -50,47 +50,47 @@ class TestParseTimestamp(unittest.TestCase):
 class TestCostForFile(unittest.TestCase):
     def test_sums_assistant_entries(self):
         path = write_jsonl([entry("req-1", NOW), entry("req-2", NOW)])
-        cost, unknown = cost_for_file(path, WINDOW_START)
+        cost, unknown, oldest = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 50.0)  # 2 x 1M output at $25/M
         self.assertEqual(unknown, set())
 
     def test_deduplicates_repeated_request_ids(self):
         path = write_jsonl([entry("req-1", NOW), entry("req-1", NOW)])
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
     def test_skips_entries_older_than_window(self):
         old = NOW - timedelta(days=45)
         path = write_jsonl([entry("req-old", old), entry("req-new", NOW)])
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
     def test_counts_sidechain_entries(self):
         path = write_jsonl([entry("req-1", NOW, isSidechain=True)])
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
     def test_ignores_non_assistant_rows(self):
         path = write_jsonl(
             [{"type": "user", "timestamp": NOW.isoformat()}, entry("req-1", NOW)]
         )
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
     def test_reports_unknown_models(self):
         path = write_jsonl([entry("req-1", NOW, model="claude-nonexistent-9")])
-        _, unknown = cost_for_file(path, WINDOW_START)
+        _, unknown, _ = cost_for_file(path, WINDOW_START)
         self.assertEqual(unknown, {"claude-nonexistent-9"})
 
     def test_tolerates_malformed_lines(self):
         path = write_jsonl([entry("req-1", NOW)])
         with path.open("a", encoding="utf-8") as handle:
             handle.write("{ this is not json\n")
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
     def test_missing_file_is_zero(self):
-        cost, unknown = cost_for_file(Path("/nonexistent/x.jsonl"), WINDOW_START)
+        cost, unknown, oldest = cost_for_file(Path("/nonexistent/x.jsonl"), WINDOW_START)
         self.assertAlmostEqual(cost, 0.0)
         self.assertEqual(unknown, set())
 
@@ -101,7 +101,7 @@ class TestCostForFile(unittest.TestCase):
             handle.write("null\n")
             handle.write("123\n")
             handle.write('"string"\n')
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
     def test_tolerates_non_dict_message_field(self):
@@ -117,7 +117,7 @@ class TestCostForFile(unittest.TestCase):
                 })
                 + "\n"
             )
-        cost, _ = cost_for_file(path, WINDOW_START)
+        cost, _, _ = cost_for_file(path, WINDOW_START)
         self.assertAlmostEqual(cost, 25.0)
 
 
@@ -184,3 +184,31 @@ class TestScan(unittest.TestCase):
         cache = scan(self.root / "nope", {}, self.now)
         self.assertAlmostEqual(cache["total_30d"], 0.0)
         self.assertEqual(cache["files"], {})
+
+    def test_rechecks_cache_against_moving_window(self):
+        """Cached costs are re-validated when the window moves forward.
+
+        A file touched today with one entry 25 days old and one 1 day old
+        initially counts both (total 50.0). When scanned 26 days later, the
+        25-day-old entry should expire even though the file hasn't changed.
+        This is the regression test for cached costs being frozen in time.
+        """
+        # Create entries: one ~25 days old, one ~1 day old
+        old_entry = NOW - timedelta(days=25)
+        recent_entry = NOW - timedelta(days=1)
+        path = self._project_file(
+            "a.jsonl",
+            [entry("req-old", old_entry), entry("req-new", recent_entry)],
+        )
+
+        # Scan at NOW: both entries are within the 30-day window
+        cache1 = scan(self.root, {}, self.now)
+        self.assertAlmostEqual(cache1["total_30d"], 50.0)
+
+        # Advance time by 26 days without touching the file
+        later_now = self.now + (26 * 86400)
+
+        # Scan again with the cached result: the old entry should now be outside
+        # the 30-day window (now at 51 days old) and must be excluded.
+        cache2 = scan(self.root, cache1, later_now)
+        self.assertAlmostEqual(cache2["total_30d"], 25.0)
