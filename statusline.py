@@ -4,7 +4,12 @@ Runs on every render, so it does no transcript parsing: the rolling 30-day
 cost is read from cache.json, refreshed out of band by rollup.py.
 """
 
+import json
 import os
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 RESET = "\033[0m"
 DIM = "\033[2m"
@@ -13,6 +18,12 @@ YELLOW = "\033[33m"
 RED = "\033[31m"
 
 MAX_PATH_LEN = 40
+
+# Code lives in the repo; state lives in the user's Claude directory.
+STATE_DIR = Path.home() / ".claude" / "statusline"
+CACHE_PATH = STATE_DIR / "cache.json"
+ROLLUP_PATH = Path(__file__).resolve().parent / "rollup.py"
+STALE_SECONDS = 600
 
 
 def paint(text, code):
@@ -102,3 +113,48 @@ def render(payload, cache):
             body.append(f"{label} {paint(f'{pct}%', pct_code(pct))}")
 
     return SEP.join(head) + "\n" + SEP.join(body)
+
+
+def read_cache():
+    try:
+        return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def maybe_refresh(cache):
+    """Fork rollup.py detached if the cache is stale. Never blocks."""
+    if time.time() - cache.get("generated_at", 0) < STALE_SECONDS:
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, str(ROLLUP_PATH)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        pass
+
+
+def main():
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except Exception:
+        # Covers malformed JSON as well as stdin being unreadable
+        # (e.g. a closed fd leaves sys.stdin as None).
+        payload = {}
+    try:
+        cache = read_cache()
+        maybe_refresh(cache)
+        print(render(payload, cache))
+    except Exception:
+        # Must never break the terminal UI. Degrade to the folder alone.
+        workspace = (payload.get("workspace") or {}) if isinstance(payload, dict) else {}
+        print(short_path(workspace.get("current_dir") or ""))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
