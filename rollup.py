@@ -164,18 +164,27 @@ def scan(projects_dir, previous, now):
 
 
 def _acquire_lock():
-    """Best-effort lock so concurrent sessions don't all rescan. True if held."""
-    now = time.time()
+    """Best-effort lock so concurrent sessions don't all rescan. True if held.
+
+    Acquisition itself is atomic (O_CREAT|O_EXCL): if two processes race,
+    exactly one create wins and the other gets False. A stale lock is
+    removed first, but that removal racing another process's removal is
+    harmless — at most one of them then wins the create.
+    """
     try:
-        if LOCK_PATH.exists() and now - LOCK_PATH.stat().st_mtime < LOCK_STALE_SECONDS:
-            return False
+        if LOCK_PATH.exists() and time.time() - LOCK_PATH.stat().st_mtime >= LOCK_STALE_SECONDS:
+            LOCK_PATH.unlink(missing_ok=True)
     except OSError:
         pass
     try:
-        LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
-        return True
+        fd = os.open(LOCK_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except OSError:
         return False
+    try:
+        os.write(fd, str(os.getpid()).encode("utf-8"))
+    finally:
+        os.close(fd)
+    return True
 
 
 def _read_cache():
@@ -186,10 +195,18 @@ def _read_cache():
 
 
 def _write_cache(cache):
-    """Write atomically so a reader never sees a half-written file."""
-    tmp = CACHE_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(cache), encoding="utf-8")
-    os.replace(tmp, CACHE_PATH)
+    """Write atomically so a reader never sees a half-written file.
+
+    The temp file name is pid-suffixed so concurrent writers can't collide
+    on the same temp path.
+    """
+    tmp = CACHE_PATH.with_name(f"{CACHE_PATH.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(cache), encoding="utf-8")
+        os.replace(tmp, CACHE_PATH)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def main():
