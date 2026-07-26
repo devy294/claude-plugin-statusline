@@ -1,6 +1,6 @@
 import unittest
 
-from pricing import cost_for_usage, rate_for
+from pricing import SYNTHETIC_MODEL, cost_for_usage, rate_for
 
 
 class TestRateFor(unittest.TestCase):
@@ -25,6 +25,24 @@ class TestRateFor(unittest.TestCase):
 
     def test_unknown_model_falls_back_to_opus_and_is_flagged(self):
         self.assertEqual(rate_for("claude-nonexistent-9"), (5.0, 25.0, False))
+
+    def test_dated_haiku_id_resolves_to_haiku_rates(self):
+        self.assertEqual(rate_for("claude-haiku-4-5-20251001"), (1.0, 5.0, True))
+
+    def test_dated_id_generalises_across_model_families(self):
+        # A dated sonnet id, not haiku: proves the rule is general, not a
+        # one-off special case for the id that was discovered first.
+        self.assertEqual(rate_for("claude-sonnet-4-6-20260101"), (3.0, 15.0, True))
+
+    def test_opus_4_8_not_mangled_by_date_suffix_strip(self):
+        # The trailing "-8" is one digit, not an 8-digit date; it must be
+        # matched as-is rather than stripped.
+        self.assertEqual(rate_for("claude-opus-4-8"), (5.0, 25.0, True))
+
+    def test_unknown_dated_id_falls_back_to_opus_and_is_flagged(self):
+        self.assertEqual(
+            rate_for("claude-mystery-9-20260101"), (5.0, 25.0, False)
+        )
 
 
 class TestCostForUsage(unittest.TestCase):
@@ -75,3 +93,23 @@ class TestCostForUsage(unittest.TestCase):
     def test_empty_usage_is_zero(self):
         cost, _ = cost_for_usage("claude-opus-5", {})
         self.assertAlmostEqual(cost, 0.0)
+
+    def test_synthetic_sentinel_with_zero_usage_is_free_and_known(self):
+        cost, known = cost_for_usage(
+            SYNTHETIC_MODEL,
+            {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0,
+            },
+        )
+        self.assertAlmostEqual(cost, 0.0)
+        self.assertTrue(known)
+
+    def test_synthetic_sentinel_with_real_usage_is_flagged_unknown(self):
+        # The safety net: a synthetic row that somehow carries real tokens
+        # must not be silently priced at $0 — it should price (and flag)
+        # like any other unrecognised model.
+        _, known = cost_for_usage(SYNTHETIC_MODEL, {"output_tokens": 100})
+        self.assertFalse(known)
