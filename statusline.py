@@ -55,3 +55,48 @@ def short_path(raw):
         if len(parts) > 2:
             return "…/" + "/".join(parts[-2:])
     return path
+
+
+SEP = " · "
+
+
+def render(payload, cache):
+    """Build the two-line statusline. Every payload field is optional."""
+    workspace = payload.get("workspace") or {}
+    folder = short_path(workspace.get("current_dir") or payload.get("cwd") or "")
+
+    model = (payload.get("model") or {}).get("display_name") or "?"
+    if payload.get("fast_mode"):
+        model += " ⚡"
+
+    head = [paint(folder, DIM), model]
+    effort = (payload.get("effort") or {}).get("level")
+    if effort and effort != "high":
+        head.append(paint(effort, DIM))
+
+    context = payload.get("context_window") or {}
+    used = context.get("used_percentage", 0)
+    ctx = (
+        f"ctx {human_tokens(context.get('total_input_tokens', 0))}"
+        f"/{human_tokens(context.get('context_window_size', 0))} "
+        f"{paint(f'{used}%', pct_code(used))}"
+    )
+
+    session = (payload.get("cost") or {}).get("total_cost_usd")
+    session_text = f"${session:.2f} sess" if session is not None else "— sess"
+
+    total = cache.get("total_30d")
+    if total is None:
+        rolling = "— 30d"
+    else:
+        flag = "?" if cache.get("unknown_models") else ""
+        rolling = f"${total:.2f}{flag} 30d"
+
+    limits = payload.get("rate_limits") or {}
+    body = [ctx, session_text, rolling]
+    for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
+        pct = (limits.get(key) or {}).get("used_percentage")
+        if pct is not None:
+            body.append(f"{label} {paint(f'{pct}%', pct_code(pct))}")
+
+    return SEP.join(head) + "\n" + SEP.join(body)
