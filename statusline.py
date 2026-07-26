@@ -74,13 +74,15 @@ def render(payload, cache):
     if effort and effort != "high":
         head.append(paint(effort, DIM))
 
-    context = payload.get("context_window") or {}
-    used = context.get("used_percentage", 0)
-    ctx = (
-        f"ctx {human_tokens(context.get('total_input_tokens', 0))}"
-        f"/{human_tokens(context.get('context_window_size', 0))} "
-        f"{paint(f'{used}%', pct_code(used))}"
-    )
+    context = payload.get("context_window")
+    ctx = None
+    if context:
+        used = context.get("used_percentage", 0)
+        ctx = (
+            f"ctx {human_tokens(context.get('total_input_tokens', 0))}"
+            f"/{human_tokens(context.get('context_window_size', 0))} "
+            f"{paint(f'{used}%', pct_code(used))}"
+        )
 
     session = (payload.get("cost") or {}).get("total_cost_usd")
     session_text = f"${session:.2f} sess" if session is not None else "— sess"
@@ -93,7 +95,7 @@ def render(payload, cache):
         rolling = f"${total:.2f}{flag} 30d"
 
     limits = payload.get("rate_limits") or {}
-    body = [ctx, session_text, rolling]
+    body = [x for x in [ctx, session_text, rolling] if x is not None]
     for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
         pct = (limits.get(key) or {}).get("used_percentage")
         if pct is not None:

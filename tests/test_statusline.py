@@ -135,3 +135,44 @@ class TestRender(unittest.TestCase):
         }
         with mock.patch.dict(os.environ, {"HOME": "/Users/sam"}, clear=True):
             self.assertIn(RED, render(payload, CACHE))
+
+    def test_missing_context_window_omits_ctx_segment(self):
+        # When context_window block is entirely absent, ctx segment should be omitted
+        payload = {k: v for k, v in PAYLOAD.items() if k != "context_window"}
+        output = render(payload, CACHE)
+        self.assertNotIn("ctx", output)
+        self.assertIn("$0.77 sess", output)  # Other segments still present
+
+    def test_context_window_present_but_used_pct_missing_still_renders(self):
+        # If context_window block is present but used_percentage is missing,
+        # ctx segment should still render with default 0%
+        payload = {**PAYLOAD, "context_window": {"total_input_tokens": 40014, "context_window_size": 1_000_000}}
+        output = render(payload, CACHE)
+        self.assertIn("ctx 40.0k/1M 0%", output)
+
+    def test_zero_cost_renders_not_em_dash(self):
+        # cost.total_cost_usd of exactly 0 should render as $0.00, not —
+        payload = {**PAYLOAD, "cost": {"total_cost_usd": 0}}
+        self.assertIn("$0.00 sess", render(payload, CACHE))
+        self.assertNotIn("— sess", render(payload, CACHE))
+
+    def test_zero_cache_total_renders_not_em_dash(self):
+        # cache.total_30d of exactly 0 should render as $0.00, not —
+        cache = {"total_30d": 0, "unknown_models": []}
+        self.assertIn("$0.00 30d", render(PAYLOAD, cache))
+        self.assertNotIn("— 30d", render(PAYLOAD, cache))
+
+    def test_rate_limit_block_present_but_pct_missing_omits_segment(self):
+        # Rate-limit block present with no used_percentage should be omitted
+        payload = {**PAYLOAD, "rate_limits": {"five_hour": {}}}
+        output = render(payload, CACHE)
+        self.assertNotIn("5h", output)
+
+    def test_missing_effort_key_omits_segment(self):
+        # When effort key is entirely absent, no effort segment should appear
+        payload = {k: v for k, v in PAYLOAD.items() if k != "effort"}
+        first_line = render(payload, CACHE).split("\n")[0]
+        # Should only have folder and model, no third segment
+        parts = first_line.split(" · ")
+        self.assertEqual(len(parts), 2)
+        self.assertIn("Opus 5", first_line)
