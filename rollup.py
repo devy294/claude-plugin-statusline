@@ -1,12 +1,25 @@
 """Compute rolling 30-day Claude Code spend from transcript files."""
 
 import json
+import os
+import sys
+import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
 from pricing import cost_for_usage
 
 WINDOW_DAYS = 30
+
+# Runtime state lives outside the repo: a checkout may be read-only, and a
+# user may have more than one.
+STATE_DIR = Path.home() / ".claude" / "statusline"
+PROJECTS_DIR = Path.home() / ".claude" / "projects"
+CACHE_PATH = STATE_DIR / "cache.json"
+LOCK_PATH = STATE_DIR / "rollup.lock"
+LOG_PATH = STATE_DIR / "rollup.log"
+LOCK_STALE_SECONDS = 120
 
 
 def parse_timestamp(raw):
@@ -148,3 +161,58 @@ def scan(projects_dir, previous, now):
         "unknown_models": sorted(unknown),
         "files": files,
     }
+
+
+def _acquire_lock():
+    """Best-effort lock so concurrent sessions don't all rescan. True if held."""
+    now = time.time()
+    try:
+        if LOCK_PATH.exists() and now - LOCK_PATH.stat().st_mtime < LOCK_STALE_SECONDS:
+            return False
+    except OSError:
+        pass
+    try:
+        LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def _read_cache():
+    try:
+        return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _write_cache(cache):
+    """Write atomically so a reader never sees a half-written file."""
+    tmp = CACHE_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cache), encoding="utf-8")
+    os.replace(tmp, CACHE_PATH)
+
+
+def main():
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return 1
+    if not _acquire_lock():
+        return 0
+    try:
+        _write_cache(scan(PROJECTS_DIR, _read_cache(), time.time()))
+    except Exception:
+        try:
+            with LOG_PATH.open("a", encoding="utf-8") as handle:
+                handle.write(f"--- {datetime.now(timezone.utc).isoformat()}\n")
+                handle.write(traceback.format_exc())
+        except OSError:
+            pass
+        return 1
+    finally:
+        LOCK_PATH.unlink(missing_ok=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
