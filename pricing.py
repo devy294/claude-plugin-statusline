@@ -18,6 +18,11 @@ RATES = {
     "claude-sonnet-5": (3.0, 15.0),
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-haiku-4-5": (1.0, 5.0),
+    "claude-haiku-4-5-20251001": (1.0, 5.0),
+    # Sentinel Claude Code emits for API-error / connection-closed assistant
+    # messages. Carries no billable tokens; rate is irrelevant but explicit
+    # here so it doesn't show up in unknown_models as noise.
+    "<synthetic>": (0.0, 0.0),
 }
 
 # Fast mode is a premium tier on the Opus 5 / 4.8 models only.
