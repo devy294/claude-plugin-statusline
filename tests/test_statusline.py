@@ -43,6 +43,15 @@ class TestShortPath(unittest.TestCase):
     def test_empty_is_placeholder(self):
         self.assertEqual(short_path(""), "?")
 
+    def test_non_string_int_is_placeholder(self):
+        self.assertEqual(short_path(123), "?")
+
+    def test_non_string_bool_is_placeholder(self):
+        self.assertEqual(short_path(True), "?")
+
+    def test_non_string_list_is_placeholder(self):
+        self.assertEqual(short_path([1, 2]), "?")
+
 
 class TestPaint(unittest.TestCase):
     def test_wraps_with_code_by_default(self):

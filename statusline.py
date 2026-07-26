@@ -55,7 +55,7 @@ def human_tokens(n):
 
 def short_path(raw):
     """Collapse $HOME to ~ and truncate very long paths."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return "?"
     home = os.environ.get("HOME", "")
     path = raw
@@ -151,8 +151,12 @@ def main():
         print(render(payload, cache))
     except Exception:
         # Must never break the terminal UI. Degrade to the folder alone.
-        workspace = (payload.get("workspace") or {}) if isinstance(payload, dict) else {}
-        print(short_path(workspace.get("current_dir") or ""))
+        try:
+            workspace = (payload.get("workspace") or {}) if isinstance(payload, dict) else {}
+            print(short_path(workspace.get("current_dir") or ""))
+        except Exception:
+            # Last line of defense: the recovery path itself must not crash.
+            print("?")
     return 0
 
 
